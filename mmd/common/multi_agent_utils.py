@@ -27,6 +27,7 @@ from typing import List
 from copy import deepcopy
 import numpy as np
 # Project imports.
+from mmd.common.time_profile import TimeProfile
 
 
 def is_multi_agent_state_valid(reference_robot,
@@ -119,14 +120,23 @@ def compute_collision_intensity(trajs_l, reference_robot, reference_task):
 
 def global_pad_paths(path_l: List[torch.Tensor],
                      start_time_l: List[int],
+                     time_profile_l: List[TimeProfile] = None,
                      ) -> List[torch.Tensor]:
     # Agents starting at time later than 0 will get repeated start state.
     # Agents ending at time earlier than the max_t will get repeated last state.
+    # If `time_profile_l` is given, each path is resampled in global time according to its TimeProfile
+    # (waits, slowdowns, delayed start). A delay-only profile reproduces the original behavior below exactly.
     # Find the maximum t among all paths.
     path_l = deepcopy(path_l)
     # Check if there is anything there.
     if len(path_l) == 0:
         return path_l
+    if time_profile_l is not None:
+        if all(p.is_delay_only for p in time_profile_l):
+            start_time_l = [p.delay_steps for p in time_profile_l]
+        else:
+            T = max(p.num_global_steps(len(path)) for p, path in zip(time_profile_l, path_l))
+            return [p.render(path, T) for p, path in zip(time_profile_l, path_l)]
     max_t = max([len(path) + start_time_l[agent_id] for agent_id, path in enumerate(path_l)])
     for agent_id, agent_path in enumerate(path_l):
         if len(agent_path) + start_time_l[agent_id] < max_t:

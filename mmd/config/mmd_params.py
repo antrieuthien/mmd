@@ -52,6 +52,14 @@ class MMDParams:
     vertex_constraint_radius = robot_planar_disk_radius * 2.4
     low_level_choose_path_from_batch_strategy = 'least_collisions'  # 'least_collisions' or 'least_cost'.
 
+    # Timing (delayed start / dynamic speed) inside the CBS branching step. See mmd/planners/multi_agent/dynamic_speed.py.
+    # When a conflict is turned into a constraint, first try to satisfy it by changing WHEN the agent travels along its
+    # current path. Only if that fails, regenerate the path with diffusion as usual.
+    timing_mode = 'off'  # 'off' (original behavior), 'delay' (only delayed start), 'dynamic' (slowdown / wait / delay).
+    timing_candidates = ('slowdown', 'wait', 'delay')  # Order tried in 'dynamic' mode.
+    timing_max_extra_steps = 64  # Largest amount of time (in plan steps) one retime may add before the sphere.
+    timing_smooth_width = 3  # Odd. Smooths stops/starts into ramps. 1 disables smoothing.
+
     # Evaluation.
     runtime_limit = 60  # 1 minute.
     data_adherence_linear_deviation_fraction = 0.1  # Points closer to start-goal line than fraction * length adhere.

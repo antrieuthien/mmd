@@ -39,10 +39,12 @@ from mmd.common.constraints import MultiPointConstraint, Constraint
 from mmd.common.conflict_conversion import convert_conflicts_to_constraints
 from mmd.common.experiences import PathExperience, PathBatchExperience
 from mmd.common.pretty_print import *
+from mmd.common.time_profile import TimeProfile
 from mmd.common import densify_trajs, smooth_trajs, is_multi_agent_start_goal_states_valid, global_pad_paths
 from mmd.config import MMDParams as params
 from mmd.common.experiments import TrialSuccessStatus
 from mmd.planners.single_agent import MPD
+from mmd.planners.multi_agent.dynamic_speed import find_retiming
 
 """
 Some comments:
@@ -65,12 +67,15 @@ class SearchState:
     Constraint Tree node for CBS.
     """
 
-    def __init__(self, ix_best_path_in_batch_l, path_bl, constraints={}):
+    def __init__(self, ix_best_path_in_batch_l, path_bl, constraints={}, time_profile_l=None):
         self.path_bl = path_bl  # List of batch of paths. (list of n_agents) x B x H x q_dim.
         self.ix_best_path_in_batch_l = ix_best_path_in_batch_l  # List of indices of the best path in the batch. (n_agents,).
         self.conflict_l = []
         self.constraints = constraints  # Map of agent_id: List[Constraint].
         self.g = float('inf')  # Cost to reach this node.
+        # One TimeProfile per agent: how the agent's local path (diffusion output) is laid out in global time.
+        # None for planners that do not use timing (e.g. PP).
+        self.time_profile_l = time_profile_l
 
     def update_g_l2(self):
         """
@@ -99,7 +104,8 @@ class SearchState:
         new_ix_best_path_in_batch_l = self.ix_best_path_in_batch_l.copy()
         new_path_bl = [path_b.clone() for path_b in self.path_bl]
         new_constraints = {k: [c.get_copy() for c in v] for k, v in self.constraints.items()}
-        new_state = SearchState(new_ix_best_path_in_batch_l, new_path_bl, new_constraints)
+        new_time_profile_l = None if self.time_profile_l is None else list(self.time_profile_l)  # Profiles are immutable.
+        new_state = SearchState(new_ix_best_path_in_batch_l, new_path_bl, new_constraints, new_time_profile_l)
         new_state.conflict_l = self.conflict_l
         new_state.g = self.g
         return new_state
@@ -138,6 +144,11 @@ class CBS:
             self.start_time_l = [0] * self.num_agents
         else:
             self.start_time_l = start_time_l
+        # Default time profiles: nominal speed after the start delay (the original start_time_l behavior).
+        self.default_time_profile_l = [TimeProfile.from_delay(d) for d in self.start_time_l]
+        # Filled by plan(): the raw local (diffusion-frame) paths and their time profiles of the returned solution.
+        self.last_local_path_l = None
+        self.last_time_profile_l = None
         # Keep a reference robot for collision checking in a group of robots.
         if reference_robot is None:
             print(CYAN + 'Using the first robot in the low level planner list as the reference robot.' + RESET)
@@ -172,7 +183,8 @@ class CBS:
                        enumerate(state.ix_best_path_in_batch_l)]
 
         # Pad the paths to make them all the same length. Different agents may have different start times, accommodate that.
-        best_path_l = global_pad_paths(best_path_l, self.start_time_l)
+        # The node's time profiles also place waits / slowdowns in global time. Conflict times are global times.
+        best_path_l = global_pad_paths(best_path_l, self.start_time_l, self._profiles(state))
 
         # Get the positions of all robots at all times.
         paths_pos_l = [self.reference_robot.get_position(path) for path in best_path_l]
@@ -312,7 +324,7 @@ class CBS:
         # Plan individual paths without constraints.
         root_creation_start_time = time.time()
         # Empty root node.
-        root = SearchState([], [])
+        root = SearchState([], [], time_profile_l=list(self.default_time_profile_l))
         for i in range(len(self.low_level_planner_l)):
             # If ECBS, then pass the paths of other agents to this one in the form of constraints.
             soft_constraint_l = []
@@ -383,7 +395,10 @@ class CBS:
         best_path_l = [state.path_bl[i][ix_best_path_in_batch].squeeze(0) for i, ix_best_path_in_batch in
                        enumerate(state.ix_best_path_in_batch_l)]
 
-        best_path_l = global_pad_paths(best_path_l, self.start_time_l)
+        # Keep the raw local paths (needed for data adherence) and the profiles used to place them in global time.
+        self.last_local_path_l = best_path_l
+        self.last_time_profile_l = self._profiles(state)
+        best_path_l = global_pad_paths(best_path_l, self.start_time_l, self.last_time_profile_l)
         # Return the best paths, the number of CT expansions, success status, and number of collisions in the solution.
         return best_path_l, num_ct_expansions, success_status, len(state.conflict_l)
 
@@ -396,21 +411,20 @@ class CBS:
         constraints = convert_conflicts_to_constraints(conflict, self.conflict_type_to_constraint_types)
         # Create a CT node for each constraint tuple (agent_id, constraint).
         for agent_id, constraint in constraints:
-            # Update the constraint time to account for agents starting after t=0.
-            constraint.t_range_l = [(t_range[0] - self.start_time_l[agent_id],
-                                     t_range[1] - self.start_time_l[agent_id])
-                                    for t_range in constraint.t_range_l]
-            # Clamp down to the maximum time of the paths.
-            constraint.t_range_l = [(max(0, min(t_range[0], len(state.path_bl[agent_id][0]) - 1)),
-                                     min(len(state.path_bl[agent_id][0]) - 1, t_range[1]))
-                                    for t_range in constraint.t_range_l]
             # Create new state.
             new_state = state.get_copy()
-            # Add the constraint.
-            new_state.add_constraint(agent_id, constraint)  # In local time to agent.
-            # Create a PlanningContext object for the agent which includes the current trajectories of all other agents.
+            # Add the constraint. In the CT node constraints are kept in GLOBAL time. They are converted to the agent's
+            # local (diffusion) time only when the diffusion planner is called, using the agent's current time profile.
+            new_state.add_constraint(agent_id, constraint)
+
+            # Timing child: try to satisfy the constraint by changing WHEN the agent travels along its current path
+            # (delayed start / slowdown / wait). This needs no diffusion call. If it cannot, fall through to diffusion.
+            if self._timing_enabled() and self._try_timing_child(state, new_state, agent_id):
+                continue
+
+            # Diffusion child (original behavior): replan the agent with the constraint.
             # Plan the path with the constraint. Add the previous path as experience as a seed if allowed.
-            agent_constraint_l = new_state.constraints[agent_id].copy()
+            agent_constraint_l = self._constraints_to_local_time(new_state, agent_id)
 
             # Set soft constraints from paths of other agents, if allowed.
             if self.is_ecbs:
@@ -465,11 +479,63 @@ class CBS:
             # Add the new state to the open list.
             self.open_l.append(new_state)
 
+    # ------------------------------------------------------------------ timing helpers
+    def _profiles(self, state: SearchState) -> List[TimeProfile]:
+        """The node's time profiles, or the default delay-only profiles if the node has none."""
+        return state.time_profile_l if state.time_profile_l is not None else self.default_time_profile_l
+
+    def _timing_enabled(self) -> bool:
+        return params.timing_mode in ('delay', 'dynamic')
+
+    def _constraints_to_local_time(self, state: SearchState, agent_id: int) -> List[MultiPointConstraint]:
+        """
+        Copies of the agent's constraints with time ranges converted from global time to the agent's local time
+        (the waypoint index of its current diffusion path), clamped to the path. For a pure start delay this is the
+        original `t - start_time` followed by clamping.
+        """
+        path_len = len(state.path_bl[agent_id][0])
+        profile = self._profiles(state)[agent_id]
+        local_l = []
+        for c in state.constraints.get(agent_id, []):
+            c_local = c.get_copy()
+            c_local.t_range_l = [profile.global_to_local_range(t_range[0], t_range[1], path_len)
+                                 for t_range in c.t_range_l]
+            local_l.append(c_local)
+        return local_l
+
+    def _try_timing_child(self, state: SearchState, new_state: SearchState, agent_id: int) -> bool:
+        """
+        Try to resolve the newest constraint of `agent_id` by re-timing its current path. On success, `new_state` gets
+        the new time profile and its conflicts, it is added to the open list, and True is returned.
+        """
+        constraint_l = new_state.constraints[agent_id]
+        new_constraint, old_constraint_l = constraint_l[-1], constraint_l[:-1]
+        path = state.path_bl[agent_id][state.ix_best_path_in_batch_l[agent_id]].squeeze(0)
+        profile = self._profiles(state)[agent_id]
+        new_profile = find_retiming(path, profile, new_constraint, old_constraint_l,
+                                    position_fn=self.reference_robot.get_position,
+                                    mode=params.timing_mode,
+                                    candidates=params.timing_candidates,
+                                    max_extra_steps=params.timing_max_extra_steps,
+                                    smooth_width=params.timing_smooth_width)
+        if new_profile is None:
+            return False
+        print(GREEN + f'Timing child for agent {agent_id}: {new_profile}' + RESET)
+        new_state.time_profile_l = list(self._profiles(state))
+        new_state.time_profile_l[agent_id] = new_profile
+        new_state.conflict_l = self.get_conflicts(new_state)
+        new_state.update_g_l2()
+        print("New state (timing) cost num conflicts:", new_state.g, len(new_state.conflict_l), "\n\n\n\n")
+        self.open_l.append(new_state)
+        return True
+
     def create_soft_constraints_from_other_agents_paths(self,
                                                         state: SearchState,
                                                         agent_id: int) -> List[MultiPointConstraint]:
         """
         Create soft constraints from the paths of other agents.
+        Other agents' positions are taken in GLOBAL time (so their waits / slowdowns are respected) and mapped to this
+        agent's local time with its time profile. For delay-only profiles this equals the original construction.
         """
         if len(state.path_bl) == 0:
             return []
@@ -479,24 +545,31 @@ class CBS:
         t_range_l = []
         radius_l = []
         num_agents_in_state = len(state.path_bl)
+        profile_l = self._profiles(state)
         for agent_id_other in range(num_agents_in_state):
             if agent_id_other != agent_id:
                 best_path_other_agent = \
                     state.path_bl[agent_id_other][state.ix_best_path_in_batch_l[agent_id_other]].squeeze(0)
                 best_path_pos_other_agent = self.reference_robot.get_position(best_path_other_agent)
-                for t_other_agent in range(0, len(best_path_other_agent), 1):
-                    t_agent = t_other_agent + self.start_time_l[agent_id_other] - self.start_time_l[agent_id]
-                    # The last timestep index for this agent is the length of its path - 1.
-                    # If it does not have a path stored, then create constraints for all timesteps
-                    # in the path of the other agent (starting from zero).
-                    T_agent = len(state.path_bl[agent_id_other][0]) - 1
-                    if agent_id >= len(state.path_bl):
-                        T_agent = len(best_path_other_agent) - 1
-                    else:
-                        T_agent = len(state.path_bl[agent_id][0]) - 1
+                # The last timestep index for this agent is the length of its path - 1.
+                # If it does not have a path stored, then create constraints for all timesteps
+                # in the path of the other agent (starting from zero).
+                if agent_id >= len(state.path_bl):
+                    T_agent = len(best_path_other_agent) - 1
+                else:
+                    T_agent = len(state.path_bl[agent_id][0]) - 1
 
+                profile_other = profile_l[agent_id_other]
+                profile_agent = profile_l[agent_id]
+                # Global steps during which the other agent is on its way (from the start to its last waypoint).
+                t_first = profile_other.delay_steps
+                t_last = profile_other.end_time(len(best_path_other_agent))
+                pos_other_global = profile_other.render(best_path_pos_other_agent, t_last + 1)
+                progress_agent = profile_agent.progress_list(t_last + 1)
+                for t in range(t_first, t_last + 1):
+                    t_agent = int(round(progress_agent[t]))
                     if 1 <= t_agent <= T_agent:
-                        q_l.append(best_path_pos_other_agent[t_other_agent])
+                        q_l.append(pos_other_global[t])
                         t_range_l.append((t_agent, t_agent + 1))
                         radius_l.append(params.vertex_constraint_radius)
 
