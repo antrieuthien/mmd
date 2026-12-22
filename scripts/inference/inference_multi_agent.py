@@ -224,12 +224,17 @@ def run_multi_agent_trial(test_config: MultiAgentPlanningSingleTrialConfig):
     # ============================
     planners_creation_start_time = time.time()
     low_level_planner_l = []
+    agent_profiles = getattr(test_config, 'agent_kinodynamic_profiles', None) or getattr(
+        params, 'robot_kinodynamic_profiles', None
+    )
     for i in range(num_agents):
         low_level_planner_model_args_i = low_level_planner_model_args.copy()
         low_level_planner_model_args_i['start_state_pos'] = start_l[i]
         low_level_planner_model_args_i['goal_state_pos'] = goal_l[i]
         low_level_planner_model_args_i['model_ids'] = agent_model_ids_l[i]
         low_level_planner_model_args_i['transforms'] = agent_model_transforms_l[i]
+        if agent_profiles is not None and i < len(agent_profiles):
+            low_level_planner_model_args_i['kinodynamic_profile'] = agent_profiles[i]
         if test_config.single_agent_planner_class == "MPD":
             # Set the model_id to the first one.
             low_level_planner_model_args_i['model_id'] = agent_model_ids_l[i][0]

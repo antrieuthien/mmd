@@ -16,8 +16,11 @@ from torch_robotics.environments.env_base import EnvBase
 from torch_robotics.tasks.tasks import PlanningTask
 from torch_robotics.visualizers.planning_visualizer import PlanningVisualizer
 
-repo = git.Repo('.', search_parent_directories=True)
-dataset_base_dir = os.path.join(repo.working_dir, 'data_trajectories')
+try:
+    repo = git.Repo('.', search_parent_directories=True)
+    dataset_base_dir = os.path.join(repo.working_dir, 'data_trajectories')
+except Exception:
+    dataset_base_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'data_trajectories')
 
 
 class TrajectoryDatasetBase(Dataset, abc.ABC):

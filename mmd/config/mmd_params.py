@@ -70,3 +70,16 @@ class MMDParams:
     # Trained models directory.
     trained_models_dir_global_fpath = '~/mmd/data_trained_models'  # Modify this.
 
+    # Kinodynamic guidance for AMR.
+    use_kinodynamic_guidance = False
+    weight_grad_cost_kino = 1e-2
+    kappa_max = 2.0
+    omega_max = 1.5
+    a_max = 1.2
+    v_max = 1.0
+
+    # Heterogeneous fleet kinodynamic profiles (Extension 2).
+    kinodynamic_profile_default = 'differential_drive'
+    robot_kinodynamic_profiles = None  # Optional List[str | dict | RobotKinodynamicProfile] per agent
+
+

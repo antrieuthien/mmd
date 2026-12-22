@@ -1,3 +1,4 @@
+from mmd.common.kinodynamics import CostKinodynamicsAMR, build_kinodynamic_cost, get_kinodynamic_profile
 """
 Modified from https://github.com/jacarvalho/mpd-public
 MIT License
@@ -239,11 +240,40 @@ class MPD(SingleAgentPlanner):
         ]
         weights_grad_cost_l.append(weight_grad_cost_smoothness)
 
+        # Cost kinodynamics (AMR / heterogeneous fleet constraints)
+        cost_kino_l = []
+        kinodynamic_profile = kwargs.get('kinodynamic_profile', None)
+        self.kinodynamic_profile = None
+        dt_kino = trajectory_duration / max(n_support_points - 1, 1)
+        if kinodynamic_profile is not None:
+            cost_kino, w_kino = build_kinodynamic_cost(
+                kinodynamic_profile,
+                robot,
+                n_support_points,
+                dt=dt_kino,
+                tensor_args=tensor_args,
+            )
+            cost_kino_l.append(cost_kino)
+            weights_grad_cost_l.append(w_kino)
+            self.kinodynamic_profile = get_kinodynamic_profile(kinodynamic_profile)
+        elif getattr(params, 'use_kinodynamic_guidance', False):
+            cost_kino_l.append(
+                CostKinodynamicsAMR(
+                    robot, n_support_points, dt=dt_kino,
+                    kappa_max=getattr(params, 'kappa_max', 2.0),
+                    omega_max=getattr(params, 'omega_max', 1.5),
+                    a_max=getattr(params, 'a_max', 1.2),
+                    v_max=getattr(params, 'v_max', 1.0),
+                    tensor_args=tensor_args
+                )
+            )
+            weights_grad_cost_l.append(getattr(params, 'weight_grad_cost_kino', 1e-2))
+
         ####### Cost composition
         cost_func_list = [
             *cost_collision_l,
             *cost_smoothness_l,
-            # *cost_max_velocity_l,
+            *cost_kino_l,
         ]
         # A `*cost_constraints_l` will be added as "extra cost" and removed after each planning call.
 
