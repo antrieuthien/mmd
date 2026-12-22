@@ -60,7 +60,12 @@ class PrioritizedPlanning:
         # Set the low level planners.
         self.low_level_planner_l = low_level_planner_l
         self.num_agents = len(start_l)
-        self.agent_color_l = plt.cm.get_cmap('tab20')(torch.linspace(0, 1, self.num_agents))
+        try:
+            cmap = plt.cm.get_cmap('tab20')
+        except AttributeError:
+            import matplotlib as mpl
+            cmap = mpl.colormaps['tab20']
+        self.agent_color_l = cmap(torch.linspace(0, 1, self.num_agents))
         self.start_state_pos_l = start_l
         self.goal_state_pos_l = goal_l
         if start_time_l is None:
