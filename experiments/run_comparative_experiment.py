@@ -4,7 +4,7 @@ import time
 from datetime import datetime
 
 _script_dir = os.path.dirname(os.path.abspath(__file__))
-base_dir = os.path.join(_script_dir, "mmd") if os.path.isdir(os.path.join(_script_dir, "mmd")) else os.path.join(os.path.dirname(_script_dir), "mmd")
+base_dir = os.path.dirname(_script_dir)
 _project_root = os.path.dirname(_script_dir)
 os.chdir(os.path.join(base_dir, "scripts", "inference"))
 sys.path.insert(0, base_dir)
