@@ -61,6 +61,17 @@ class EnvEmpty2DRobotPlanarDiskCircle(MMDPlanningProblemConfig):
         return start_state_pos_l, goal_state_pos_l, global_model_ids, agent_skeleton_l
 
 
+class EnvEmptyNoWait2DRobotPlanarDiskCircle(MMDPlanningProblemConfig):
+    def __init__(self):
+        self.name = "EnvEmptyNoWait2D_RobotPlanarDisk_Circle"
+
+    def get_planning_problem(self, num_agents):
+        start_state_pos_l, goal_state_pos_l = get_start_goal_pos_circle(num_agents, radius=0.8)
+        global_model_ids = [['EnvEmptyNoWait2D-RobotPlanarDisk']]
+        agent_skeleton_l = [[[0, 0]]] * num_agents
+        return start_state_pos_l, goal_state_pos_l, global_model_ids, agent_skeleton_l
+
+
 class EnvEmpty2DRobotPlanarDiskRandom(MMDPlanningProblemConfig):
     def __init__(self):
         self.name = "EnvEmpty2D_RobotPlanarDisk_Random"
