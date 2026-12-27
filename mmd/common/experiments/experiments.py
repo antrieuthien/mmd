@@ -144,6 +144,8 @@ class MultiAgentPlanningSingleTrialConfig:
     global_model_ids = []
     # The model coord skeleton for each agent.
     agent_skeleton_l = []
+    # Optional per-agent kinodynamic profiles for heterogeneous fleets.
+    agent_kinodynamic_profiles = None
 
     def save(self, results_dir: str):
         # Save the config.
@@ -203,6 +205,8 @@ class MultiAgentPlanningSingleTrialResult:
     global_model_ids = []
     # The model coord skeleton for each agent.
     agent_skeleton_l = []
+    # Optional per-agent kinodynamic profiles for heterogeneous fleets.
+    agent_kinodynamic_profiles = None
 
     def save(self, results_dir: str):
         # Save the results.

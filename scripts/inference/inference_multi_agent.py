@@ -224,12 +224,17 @@ def run_multi_agent_trial(test_config: MultiAgentPlanningSingleTrialConfig):
     # ============================
     planners_creation_start_time = time.time()
     low_level_planner_l = []
+    agent_profiles = getattr(test_config, 'agent_kinodynamic_profiles', None) or getattr(
+        params, 'robot_kinodynamic_profiles', None
+    )
     for i in range(num_agents):
         low_level_planner_model_args_i = low_level_planner_model_args.copy()
         low_level_planner_model_args_i['start_state_pos'] = start_l[i]
         low_level_planner_model_args_i['goal_state_pos'] = goal_l[i]
         low_level_planner_model_args_i['model_ids'] = agent_model_ids_l[i]
         low_level_planner_model_args_i['transforms'] = agent_model_transforms_l[i]
+        if agent_profiles is not None and i < len(agent_profiles):
+            low_level_planner_model_args_i['kinodynamic_profile'] = agent_profiles[i]
         if test_config.single_agent_planner_class == "MPD":
             # Set the model_id to the first one.
             low_level_planner_model_args_i['model_id'] = agent_model_ids_l[i][0]
@@ -261,6 +266,11 @@ def run_multi_agent_trial(test_config: MultiAgentPlanningSingleTrialConfig):
     planning_time = time.time() - startt
     # Print planning times.
     print(GREEN, 'Planning times:', planning_time, RESET)
+    if len(paths_l) > 0:
+        print(GREEN, 'Makespan (plan steps):', len(paths_l[0]), RESET)
+    if getattr(planner, 'last_time_profile_l', None) is not None and params.timing_mode != 'off':
+        for agent_id, profile in enumerate(planner.last_time_profile_l):
+            print(GREEN, f'Agent {agent_id} time profile:', profile, RESET)
 
     # ============================
     # Gather stats.
@@ -301,13 +311,20 @@ def run_multi_agent_trial(test_config: MultiAgentPlanningSingleTrialConfig):
         # Computed by the environment. If it is a single map, the score is the adherence there.
         # If it is a multi-tile map, the score is the average adherence over all tiles.
         single_trial_result.data_adherence = 0.0
+        # If the planner re-timed paths (delayed start / dynamic speed), adherence is a spatial property of the raw
+        # diffusion paths. Use those (local time, no start offset). Planners without timing (PP) keep the old slicing.
+        local_path_l = getattr(planner, 'last_local_path_l', None)
         for agent_id in range(num_agents):
             agent_data_adherence = 0.0
             for skeleton_step, agent_model_id in enumerate(agent_model_ids_l[agent_id]):
                 agent_model_transform = agent_model_transforms_l[agent_id][skeleton_step]
                 agent_start_time = start_time_l[agent_id]
+                agent_path_for_adherence = paths_l[agent_id]
+                if local_path_l is not None:
+                    agent_path_for_adherence = local_path_l[agent_id]
+                    agent_start_time = 0
                 single_tile_traj_len = params.horizon
-                agent_path_in_model_frame = (paths_l[agent_id].clone()[
+                agent_path_in_model_frame = (agent_path_for_adherence.clone()[
                                              agent_start_time + skeleton_step * single_tile_traj_len:
                                              agent_start_time + (skeleton_step + 1) * single_tile_traj_len, :2] -
                                              agent_model_transform)
@@ -367,13 +384,15 @@ def run_multi_agent_trial(test_config: MultiAgentPlanningSingleTrialConfig):
 
 
 if __name__ == '__main__':
+    # Timing inside the CBS branching step: 'off' (original), 'delay' (delayed start only), 'dynamic' (slowdown / wait / delay).
+    params.timing_mode = 'off'
     test_config_single_tile = MultiAgentPlanningSingleTrialConfig()
-    test_config_single_tile.num_agents = 3
+    test_config_single_tile.num_agents = 12
     test_config_single_tile.instance_name = "test"
     test_config_single_tile.multi_agent_planner_class = "XECBS"  # Or "ECBS" or "XCBS" or "CBS" or "PP".
     test_config_single_tile.single_agent_planner_class = "MPDEnsemble"  # Or "MPD"
     test_config_single_tile.stagger_start_time_dt = 0
-    test_config_single_tile.runtime_limit = 60 * 3  # 3 minutes.
+    test_config_single_tile.runtime_limit = 60 * 10  # 10 minutes.
     test_config_single_tile.time_str = datetime.now().strftime("%Y-%m-%d-%H-%M-%S")
     test_config_single_tile.render_animation = True  # Change the `densify_trajs` call above to create nicer animations.
 

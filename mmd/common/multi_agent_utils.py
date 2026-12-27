@@ -27,6 +27,7 @@ from typing import List
 from copy import deepcopy
 import numpy as np
 # Project imports.
+from mmd.common.time_profile import TimeProfile
 
 
 def is_multi_agent_state_valid(reference_robot,
@@ -119,14 +120,23 @@ def compute_collision_intensity(trajs_l, reference_robot, reference_task):
 
 def global_pad_paths(path_l: List[torch.Tensor],
                      start_time_l: List[int],
+                     time_profile_l: List[TimeProfile] = None,
                      ) -> List[torch.Tensor]:
     # Agents starting at time later than 0 will get repeated start state.
     # Agents ending at time earlier than the max_t will get repeated last state.
+    # If `time_profile_l` is given, each path is resampled in global time according to its TimeProfile
+    # (waits, slowdowns, delayed start). A delay-only profile reproduces the original behavior below exactly.
     # Find the maximum t among all paths.
     path_l = deepcopy(path_l)
     # Check if there is anything there.
     if len(path_l) == 0:
         return path_l
+    if time_profile_l is not None:
+        if all(p.is_delay_only for p in time_profile_l):
+            start_time_l = [p.delay_steps for p in time_profile_l]
+        else:
+            T = max(p.num_global_steps(len(path)) for p, path in zip(time_profile_l, path_l))
+            return [p.render(path, T) for p, path in zip(time_profile_l, path_l)]
     max_t = max([len(path) + start_time_l[agent_id] for agent_id, path in enumerate(path_l)])
     for agent_id, agent_path in enumerate(path_l):
         if len(agent_path) + start_time_l[agent_id] < max_t:
@@ -147,10 +157,10 @@ def get_start_goal_pos_circle(num_agents: int, radius=0.8):
     # These are all in the local tile frame.
     start_l = [torch.tensor([radius * np.cos(2 * torch.pi * i / num_agents),
                              radius * np.sin(2 * torch.pi * i / num_agents)],
-                            dtype=torch.float32, device='cuda') for i in range(num_agents)]
+                            dtype=torch.float32, device='cuda' if torch.cuda.is_available() else 'cpu') for i in range(num_agents)]
     goal_l = [torch.tensor([radius * np.cos(2 * torch.pi * i / num_agents + torch.pi),
                             radius * np.sin(2 * torch.pi * i / num_agents + torch.pi)],
-                           dtype=torch.float32, device='cuda') for i in range(num_agents)]
+                           dtype=torch.float32, device='cuda' if torch.cuda.is_available() else 'cpu') for i in range(num_agents)]
     return start_l, goal_l
 
 
@@ -158,7 +168,7 @@ def get_start_goal_pos_boundary(num_agents: int, dist=0.87):
     # These are all in the local tile frame.
     start_l = [torch.tensor([0.8 * np.cos(2 * torch.pi * i / num_agents),
                              0.8 * np.sin(2 * torch.pi * i / num_agents)],
-                            dtype=torch.float32, device='cuda') for i in range(num_agents)]
+                            dtype=torch.float32, device='cuda' if torch.cuda.is_available() else 'cpu') for i in range(num_agents)]
 
     # Snap the abs max x or y value to either -1 or 1.
     for i in range(num_agents):
@@ -169,14 +179,14 @@ def get_start_goal_pos_boundary(num_agents: int, dist=0.87):
 
     goal_l = [torch.tensor([start_l[i][0] if abs(start_l[i][0]) < abs(start_l[i][1]) else -start_l[i][0],
                             start_l[i][1] if abs(start_l[i][1]) < abs(start_l[i][0]) else -start_l[i][1]],
-                           dtype=torch.float32, device='cuda') for i in range(num_agents)]
+                           dtype=torch.float32, device='cuda' if torch.cuda.is_available() else 'cpu') for i in range(num_agents)]
     return start_l, goal_l
 
 
 def get_state_pos_column(num_agents: int, x_pos: float):
     # These are all in the local tile frame.
     state_l = [torch.tensor([x_pos, 0.8 * (1 - 2 * i / num_agents)],
-                            dtype=torch.float32, device='cuda') for i in range(num_agents)]
+                            dtype=torch.float32, device='cuda' if torch.cuda.is_available() else 'cpu') for i in range(num_agents)]
     return state_l
 
 
