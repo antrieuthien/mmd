@@ -2,8 +2,8 @@
 
 Programming Integration Project (CO3101), class CC06, Ho Chi Minh City University of Technology (VNU-HCM).
 
-- **Instructor:** Lê Hồng Trang
-- **Students:** Đào Huy Phong, Triệu Thiên Ân
+- **Instructors:** Lê Hồng Trang, Trương Quỳnh Chi
+- **Students:** 2412628-Đào Huy Phong, 2452113-Triệu Thiên Ân
 
 This repository builds on [MMD](https://github.com/yoraish/mmd) (Shaoul et al., ICLR 2025), which plans for many robots by combining a single-robot diffusion model with multi-agent path finding search. The original documentation is in [README.md](README.md). Methods and results are in our LaTeX report.
 
